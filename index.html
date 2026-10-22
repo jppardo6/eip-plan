@@ -105,6 +105,20 @@ db.enablePersistence({synchronizeTabs:true}).catch(()=>{});
   .card h3{margin:0 0 10px;font-size:14.5px;font-weight:700;}
   .ind-titulo{font-weight:800;font-size:13.5px;cursor:pointer;margin:2px 0 8px;display:inline-block;border-bottom:1px dashed var(--line);}
   .ind-sep{border-top:1px solid var(--line);margin:16px 0 12px;}
+  .cal-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;}
+  .cal-head .lbl{font-weight:800;text-transform:capitalize;}
+  .cal-head .btn{padding:4px 14px;margin:0;flex:none;}
+  .cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;}
+  .cal-dow{text-align:center;font-size:11px;color:var(--ink-soft);font-weight:700;padding-bottom:2px;}
+  .cal-day{border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:10px;padding:5px 0 4px;min-height:46px;display:flex;flex-direction:column;align-items:center;justify-content:space-between;font-size:13px;cursor:pointer;}
+  .cal-day.vacio{border:none;background:none;cursor:default;}
+  .cal-day.hoy{border-color:var(--wood);}
+  .cal-day.sel{background:var(--wood);color:#fff;border-color:var(--wood);}
+  .cal-day .n{font-weight:800;font-size:15px;line-height:1.1;}
+  .cal-day .c{font-size:12px;font-weight:800;min-width:20px;border-radius:10px;padding:0 5px;background:rgba(79,168,216,0.18);color:var(--wood);}
+  .cal-day.sel .c{background:rgba(255,255,255,0.25);color:#fff;}
+  .cal-day .c.cero{background:none;color:var(--ink-soft);font-weight:500;opacity:.5;}
+  .cal-day.sel .c.cero{color:#fff;}
   .mes-nav{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;}
   .mes-nav .btn{padding:4px 14px;margin:0;flex:none;}
   .mes-nav .lbl{font-weight:700;text-transform:capitalize;}
@@ -284,11 +298,8 @@ db.enablePersistence({synchronizeTabs:true}).catch(()=>{});
 
     <!-- AGENDA -->
     <section id="sec-agenda" class="active">
-      <div class="card" style="display:flex;gap:10px;align-items:center;">
-        <div class="muted" style="white-space:nowrap;">Ver día:</div>
-        <input type="date" id="agendaDateInput" style="flex:1;padding:8px 10px;border-radius:8px;border:1px solid var(--line);font-size:13px;" onchange="setAgendaDate(this.value)">
-        <button class="btn ghost" onclick="setAgendaDate(todayStr())">Hoy</button>
-      </div>
+      <div class="card" id="agendaCalendario"></div>
+      <input type="date" id="agendaDateInput" style="display:none;" onchange="setAgendaDate(this.value)">
       <div class="card" style="display:flex;justify-content:space-between;">
         <div>
           <div class="muted">Visitas de este día</div>
@@ -2133,14 +2144,22 @@ function limpiarVisitasDelMesParaCliente(clientId){
   state.visits = state.visits.filter(v=> v.clientId!==clientId || v.done);
 }
 function mostrarConfirmacionPago(c, tituloResultado, msg){
-  const wa = 'https://wa.me/' + (c.tel||'').replace(/\D/g,'') + '?text=' + encodeURIComponent(msg);
+  const tel = (c.tel||'').replace(/\D/g,'');
+  const wa = 'https://wa.me/' + tel + '?text=' + encodeURIComponent(msg);
   document.getElementById('detailBody').innerHTML = `
     <div class="card">
       <h3>${tituloResultado}</h3>
+      ${tel ? '' : '<div class="helper" style="color:var(--red);margin-bottom:8px;">Este cliente no tiene teléfono cargado: copiá el mensaje o cargale el número en su ficha.</div>'}
       <div class="muted" style="margin-bottom:10px;">Confirmá el mensaje y enviálo por WhatsApp:</div>
       <div class="muted" style="background:#fff;color:#20232A;border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:12px;">${msg}</div>
-      <a href="${wa}" target="_blank" class="btn green block" style="display:block;text-align:center;text-decoration:none;">Enviar por WhatsApp</a>
+      ${tel ? `<a href="${wa}" target="_blank" class="btn green block" style="display:block;text-align:center;text-decoration:none;">Enviar por WhatsApp</a>`
+            : `<button class="btn green block" onclick="navigator.clipboard && navigator.clipboard.writeText(decodeURIComponent('${encodeURIComponent(msg)}')).then(()=>toast('Mensaje copiado'))">Copiar mensaje</button>`}
+      <button class="btn ghost block" style="margin-top:8px;" onclick="closeOverlay('ov-detail')">Cerrar</button>
     </div>`;
+  // Si el pago se cargó desde la Agenda, la ficha del cliente no estaba abierta y el
+  // mensaje quedaba escrito en una pantalla oculta: hay que abrirla.
+  const ov = document.getElementById('ov-detail');
+  if(ov && !ov.classList.contains('show')) openOverlay('ov-detail');
 }
 // Marca como resuelta cualquier visita pendiente de este cliente (sea de hoy, de un día
 // atrasado o de una fecha futura), para que deje de aparecer entre los pendientes de la
@@ -2672,6 +2691,7 @@ function confirmarCobroFlete(){
 }
 function setAgendaDate(d){
   selectedAgendaDate = d || todayStr();
+  agendaMesCal = selectedAgendaDate.slice(0,7);
   document.getElementById('agendaDateInput').value = selectedAgendaDate;
   renderAgenda();
 }
@@ -2699,10 +2719,97 @@ function sincronizarVencidosEnAgenda(){
   });
   if(creo) saveState();
 }
+/* ---------- Calendario de la Agenda ---------- */
+let agendaMesCal = null;
+function cambiarMesAgenda(d){
+  agendaMesCal = desplazarMes(agendaMesCal || (selectedAgendaDate||todayStr()).slice(0,7), d);
+  renderAgenda();
+}
+// Cobranzas "proyectadas": las cuotas que todavía no vencen, día por día, siguiendo la
+// frecuencia de cada plan. La primera cuota de un plan que ya tiene visita pendiente no se
+// repite (esa ya está contada como visita).
+function cobranzasProyectadasMes(ym){
+  const out = {};
+  const hoy = todayStr();
+  const finMes = ym+'-31';
+  state.clients.filter(c=>c.type==='muebles' && !c.perdida).forEach(c=>{
+    planesDelCliente(c).forEach(t=>{
+      const restantes = (t.cuotas||0) - (t.cuotasPagadas||0);
+      const restoMonto = restantes*(t.montoCuota||0) - (t.acumuladoParcial||0);
+      if(restantes<=0 || restoMonto<=0 || !t.fechaPago || !(t.montoCuota>0)) return;
+      const planId = t===c ? null : t.id;
+      const tieneVisita = state.visits.some(v=> v.clientId===c.id && (v.planId||null)===planId && !v.done);
+      const paso = diasFrecuencia(t.frecuencia);
+      let f = new Date(t.fechaPago+'T00:00:00');
+      for(let k=0;k<restantes;k++){
+        const fs = f.toISOString().slice(0,10);
+        if(fs > finMes) break;
+        if(fs > hoy && fs.slice(0,7)===ym && !(k===0 && tieneVisita)){
+          (out[fs] = out[fs] || []).push({c, t, planId, monto:t.montoCuota, nro:(t.cuotasPagadas||0)+k+1});
+        }
+        f = new Date(f.getTime()); f.setDate(f.getDate()+paso);
+      }
+    });
+  });
+  return out;
+}
+function actividadesDelDia(fecha, proy){
+  const hoy = todayStr();
+  let n = state.visits.filter(v=> (v.fecha||hoy)===fecha).length
+        + state.tasks.filter(t=> t.fecha===fecha).length
+        + ((proy||{})[fecha]||[]).length;
+  if(fecha===hoy){
+    n += state.visits.filter(v=> !v.done && (v.fecha||hoy) < hoy).length
+       + state.tasks.filter(t=> !t.done && t.fecha < hoy).length;
+  }
+  return n;
+}
+function renderCalendarioAgenda(){
+  const box = document.getElementById('agendaCalendario');
+  if(!box) return;
+  const hoy = todayStr();
+  const ym = agendaMesCal || selectedAgendaDate.slice(0,7);
+  agendaMesCal = ym;
+  const proy = cobranzasProyectadasMes(ym);
+  const primero = new Date(Number(ym.slice(0,4)), Number(ym.slice(5,7))-1, 1);
+  const diasMes = new Date(primero.getFullYear(), primero.getMonth()+1, 0).getDate();
+  const offset = (primero.getDay()+6)%7; // semana empezando en lunes
+  let celdas = '';
+  ['L','M','M','J','V','S','D'].forEach(d=> celdas += `<div class="cal-dow">${d}</div>`);
+  for(let i=0;i<offset;i++) celdas += '<div class="cal-day vacio"></div>';
+  for(let d=1; d<=diasMes; d++){
+    const fecha = ym+'-'+String(d).padStart(2,'0');
+    const n = actividadesDelDia(fecha, proy);
+    celdas += `<button class="cal-day${fecha===hoy?' hoy':''}${fecha===selectedAgendaDate?' sel':''}" onclick="setAgendaDate('${fecha}')">
+      <span class="n">${d}</span><span class="c${n?'':' cero'}">${n}</span></button>`;
+  }
+  box.innerHTML = `
+    <div class="cal-head">
+      <button class="btn ghost" onclick="cambiarMesAgenda(-1)">◀</button>
+      <span class="lbl">${nombreMesLargo(ym)}</span>
+      <button class="btn ghost" onclick="cambiarMesAgenda(1)">▶</button>
+    </div>
+    <div class="cal-grid">${celdas}</div>
+    <button class="btn ghost block" style="margin-top:8px;" onclick="setAgendaDate(todayStr())">Ir a hoy</button>`;
+}
+function proyectadaToHTML(x){
+  const c = x.c;
+  return `<div class="visit" style="opacity:.85;">
+    <div class="visit-main">
+      <div class="visit-top">
+        <div class="visit-name" style="cursor:pointer;text-decoration:underline;text-decoration-color:var(--line);" onclick="openClientDetail('${c.id}')">${c.code ? '<span class="muted" style="font-weight:700;">'+c.code+'</span> · ' : ''}${c.nombre}</div>
+        <span class="tag muebles">Proyectada</span>
+      </div>
+      <div class="visit-meta">Cuota ${x.nro} · ${fmtMoney(x.monto)}${x.t!==c && x.t.producto ? ' · '+x.t.producto : ''}</div>
+    </div>
+  </div>`;
+}
 function renderAgenda(){
   if(!selectedAgendaDate) selectedAgendaDate = todayStr();
   document.getElementById('agendaDateInput').value = selectedAgendaDate;
-  if(selectedAgendaDate===todayStr()) sincronizarVencidosEnAgenda();
+  sincronizarVencidosEnAgenda();
+  if(!agendaMesCal) agendaMesCal = selectedAgendaDate.slice(0,7);
+  renderCalendarioAgenda();
 
   const list = document.getElementById('agendaList');
   const completadasBox = document.getElementById('agendaCompletadas');
@@ -2710,7 +2817,8 @@ function renderAgenda(){
   const tareasDia = state.tasks.filter(t=> t.fecha===selectedAgendaDate);
   const esHoy = selectedAgendaDate===todayStr();
   document.getElementById('dayChip').textContent = new Date(selectedAgendaDate+'T00:00:00').toLocaleDateString('es-AR',{weekday:'short', day:'numeric', month:'short'}) + (esHoy?' · hoy':'');
-  document.getElementById('agendaCount').textContent = visitasDia.length;
+  const proyDia = (cobranzasProyectadasMes(selectedAgendaDate.slice(0,7))[selectedAgendaDate]) || [];
+  document.getElementById('agendaCount').textContent = visitasDia.length + proyDia.length;
   document.getElementById('agendaKm').textContent = visitasDia.reduce((s,v)=>s+(v.km||0),0)+' km';
 
   const todosItems = [...visitasDia.map(v=>({...v,_kind:'visit'})), ...tareasDia.map(t=>({...t,_kind:'task'}))]
@@ -2728,15 +2836,16 @@ function renderAgenda(){
   }
   pendientes = [...atrasados, ...pendientes];
 
-  if(pendientes.length===0 && completados.length===0){
+  if(pendientes.length===0 && completados.length===0 && proyDia.length===0){
     list.innerHTML = `<div class="empty"><div class="big">🗺️</div>No hay nada cargado para este día.</div>`;
     completadasBox.innerHTML = '';
     return;
   }
-  if(pendientes.length===0){
+  if(pendientes.length===0 && proyDia.length===0){
     list.innerHTML = `<div class="empty" style="padding:20px;"><div class="big">✅</div>Ya no queda nada pendiente para este día.</div>`;
   } else {
-    list.innerHTML = pendientes.map(item=>itemToHTML(item, !atrasados.includes(item), atrasados.includes(item))).join('');
+    list.innerHTML = pendientes.map(item=>itemToHTML(item, !atrasados.includes(item), atrasados.includes(item))).join('')
+      + (proyDia.length ? `<div class="muted" style="margin:10px 2px 6px;">Cobranzas proyectadas (${proyDia.length})</div>` + proyDia.map(proyectadaToHTML).join('') : '');
   }
   activarArrastreAgenda();
 
@@ -2806,7 +2915,7 @@ function itemToHTML(item, draggable, atrasado){
     <div class="visit-main">
       ${avisoAtrasado}
       <div class="visit-top">
-        <div class="visit-name" style="cursor:pointer;text-decoration:underline;text-decoration-color:var(--line);" onclick="openClientDetail('${c.id}')">${c.nombre}</div>
+        <div class="visit-name" style="cursor:pointer;text-decoration:underline;text-decoration-color:var(--line);" onclick="openClientDetail('${c.id}')">${c.code ? '<span class="muted" style="font-weight:700;">'+c.code+'</span> · ' : ''}${c.nombre}</div>
         <span class="tag ${tagClass}">${tagLabel}${v.resultado==='sin_pago'?' · sin pago':''}</span>
       </div>
       <div class="visit-meta">${v.hora ? '⏰ '+v.hora+' · ' : ''}${metaLine} · ${v.km||0} km</div>
