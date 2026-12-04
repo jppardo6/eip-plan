@@ -870,6 +870,16 @@ db.enablePersistence({synchronizeTabs:true}).catch(()=>{});
       </div>
 
       <div id="modoReagendar">
+        <div class="field"><label>¿Cuándo pasamos a cobrar?</label>
+          <label style="display:flex;gap:8px;align-items:flex-start;font-size:13px;margin-bottom:8px;">
+            <input type="radio" name="reprogCuando" value="este" checked onchange="elegirCuandoReagenda()" style="margin-top:3px;">
+            <span>Dentro de este mes (elegí el día abajo)</span>
+          </label>
+          <label style="display:flex;gap:8px;align-items:flex-start;font-size:13px;margin-bottom:8px;">
+            <input type="radio" name="reprogCuando" value="siguiente" onchange="elegirCuandoReagenda()" style="margin-top:3px;">
+            <span id="reprogSiguienteTxt">El mes que viene, en su fecha habitual</span>
+          </label>
+        </div>
         <div class="field"><label>Nueva fecha de cobro</label><input type="date" id="reprogFecha" onchange="actualizarVisibilidadOpcionesReagendar()"></div>
         <div id="reprogOpcionesDeuda">
           <div class="helper">No pagó la cuota <span id="reprogSaldoParcialMonto">—</span> este período. ¿Qué hacemos con esa deuda?</div>
@@ -1491,13 +1501,17 @@ function renderClientes(filterText, filterType){
   let items = state.clients.filter(c=>{
     const matchText = !filterText || c.nombre.toLowerCase().includes(filterText) || c.code.toLowerCase().includes(filterText);
     const matchType = ftype==='todos' || c.type===ftype;
-    const restante = c.type==='muebles' ? (c.cuotas - c.cuotasPagadas) * c.montoCuota : (c.estado==='cobrado'?0:1);
+    // Incluye los productos agregados (planesExtra): un cliente con el primer mueble
+    // saldado y un pedido nuevo sigue debiendo.
+    const planesPend = c.type==='muebles' ? planesDelCliente(c).filter(t=> (t.cuotas - t.cuotasPagadas) * t.montoCuota - (t.acumuladoParcial||0) > 0) : [];
+    const restante = c.type==='muebles' ? planesPend.length : (c.estado==='cobrado'?0:1);
     const matchSaldado = mostrarSaldados || restante>0;
     let matchColor = true;
     if(fcolor!=='todos'){
       if(c.type!=='muebles' || restante<=0){ matchColor = false; }
       else{
-        const b = bucketDe(diasHasta(c.fechaPago));
+        const prox = planesPend.reduce((m,t)=> !m || (t.fechaPago||'') < (m.fechaPago||'') ? t : m, null);
+        const b = bucketDe(diasHasta(prox.fechaPago));
         matchColor = (fcolor==='al_corriente') ? !b : (b===fcolor);
       }
     }
@@ -1686,6 +1700,7 @@ function guardarEdicionCliente(){
     c.acumuladoParcial = Math.max(0, nuevoAcumulado);
     if(nuevaFechaPago){
       c.fechaPago = nuevaFechaPago;
+      fijarHabitualDesdeFecha(c, nuevaFechaPago);
       // La fecha se corrigió a mano: cualquier visita pendiente que hubiera quedado
       // colgada con la fecha vieja (por ejemplo la de "vencido" que se crea sola) ya no
       // corresponde — se resuelve, y si sigue vencido se vuelve a crear sola en la agenda.
@@ -1724,7 +1739,7 @@ function openClientDetail(id){
       <button class="btn ghost block" style="margin-bottom:8px;" onclick="abrirEditarCliente('${c.id}')">✏️ Editar datos</button>
       <div class="card">
         <div class="muted">Saldo</div>
-        <div style="font-weight:800;font-size:24px;${c.perdida?'color:var(--red);':''}">${c.perdida ? 'Pérdida ✗' : (restante>0 ? fmtMoney(restante) : 'Saldado ✓')}</div>
+        <div style="font-weight:800;font-size:24px;${c.perdida?'color:var(--red);':''}">${c.perdida ? 'Pérdida ✗' : (restante>0 ? fmtMoney(restante) : ((c.planesExtra||[]).some(p=>(p.cuotas-p.cuotasPagadas)*p.montoCuota-(p.acumuladoParcial||0)>0) ? 'Primer producto saldado ✓ · ver productos abajo' : 'Saldado ✓'))}</div>
         ${c.perdida ? `<div class="muted" style="margin-top:6px;font-size:12px;">Dado de baja el ${c.fechaPerdida||''} · se condonaron ${fmtMoney(c.montoPerdida||0)}${c.notaPerdida?' · '+c.notaPerdida:''}</div>` : ''}
         ${c.puntosMalos>0 ? `<div style="color:var(--red);font-weight:700;margin-top:6px;font-size:13px;">⚠️ ${c.puntosMalos} punto(s) malo(s)</div>` : ''}
       </div>
@@ -1887,6 +1902,24 @@ function eliminarPlanExtra(clientId, planId){
 function diasFrecuencia(f){ return f==='semanal' ? 7 : (f==='quincenal' ? 15 : 30); }
 function nombreFrecuenciaPl(f){ return f==='semanal' ? 'semanales' : (f==='quincenal' ? 'quincenales' : 'mensuales'); }
 function pasoFrecuencia(t){ return diasFrecuencia(t.frecuencia); }
+// Fecha habitual de pago (planes mensuales): el día del mes en que paga siempre y el mes
+// de la cuota que se está cobrando. Solo cambian desde Refinanciar o Editar datos; una
+// reagenda puntual mueve la fecha de esta cuota pero no el día habitual.
+function esMensual(t){ return (t.frecuencia||'mensual')==='mensual'; }
+function asegurarHabitual(t){
+  const base = t.fechaPago || todayStr();
+  if(!t.diaHabitual) t.diaHabitual = Number(base.slice(8,10));
+  if(!t.periodo) t.periodo = base.slice(0,7);
+}
+function fechaEnMes(ym, dia){
+  const ultimo = new Date(Number(ym.slice(0,4)), Number(ym.slice(5,7)), 0).getDate();
+  return ym+'-'+String(Math.min(dia, ultimo)).padStart(2,'0');
+}
+function fijarHabitualDesdeFecha(t, fecha){
+  if(!fecha) return;
+  t.diaHabitual = Number(fecha.slice(8,10));
+  t.periodo = fecha.slice(0,7);
+}
 function sumarDias(fechaStr, dias){
   const d = new Date((fechaStr||todayStr())+'T00:00:00');
   d.setDate(d.getDate() + dias);
@@ -2100,11 +2133,13 @@ function guardarVentaRapida(){
 }
 
 /* ---------- Recordatorio de vencimiento ---------- */
-function sendReminderWA(clientId){
+function sendReminderWA(clientId, planId){
   const c = state.clients.find(x=>x.id===clientId);
   if(!c || !c.tel){ toast('Este cliente no tiene teléfono cargado'); return; }
-  const numeroCuota = c.cuotasPagadas + 1;
-  const msg = `Hola ${c.nombre}! Hoy se vence tu cuota número ${numeroCuota} de ${fmtMoney(c.montoCuota)}. Hoy pasaremos a cobrarla. ¡Gracias!`;
+  const t = planTarget(c, planId||null);
+  const numeroCuota = t.cuotasPagadas + 1;
+  const prod = t!==c && t.producto ? ` (${t.producto})` : '';
+  const msg = `Hola ${c.nombre}! Hoy se vence tu cuota número ${numeroCuota}${prod} de ${fmtMoney(t.montoCuota)}. Hoy pasaremos a cobrarla. ¡Gracias!`;
   const wa = 'https://wa.me/' + c.tel.replace(/\D/g,'') + '?text=' + encodeURIComponent(msg);
   window.open(wa, '_blank');
 }
@@ -2185,14 +2220,22 @@ function registrarPago(){
     state.payments.push({id:uid(), clientId:c.id, planId, monto, metodo, tipo:'parcial', fecha: todayStr()});
     let acumulado = acumuladoNuevo;
     let cuotasCompletadas = 0;
+    if(esMensual(t)) asegurarHabitual(t);
     // Puede completar más de una cuota si pagó de más (o adelantó varias).
     while(t.cuotasPagadas < t.cuotas && acumulado >= (t.montoCuota||0) && (t.montoCuota||0) > 0){
       acumulado -= t.montoCuota;
       t.cuotasPagadas += 1;
       cuotasCompletadas++;
-      const d = new Date((t.fechaPago||todayStr())+'T00:00:00');
-      d.setDate(d.getDate() + diasFrecuencia(t.frecuencia));
-      t.fechaPago = d.toISOString().slice(0,10);
+      if(esMensual(t)){
+        // Mensual: la próxima cuota vence el día habitual del mes siguiente, aunque esta
+        // se haya cobrado en otra fecha por una reagenda.
+        t.periodo = desplazarMes(t.periodo, 1);
+        t.fechaPago = fechaEnMes(t.periodo, t.diaHabitual);
+      } else {
+        const d = new Date((t.fechaPago||todayStr())+'T00:00:00');
+        d.setDate(d.getDate() + diasFrecuencia(t.frecuencia));
+        t.fechaPago = d.toISOString().slice(0,10);
+      }
     }
     t.acumuladoParcial = acumulado>0 ? Math.round(acumulado*100)/100 : 0;
     if(t.cuotasPagadas >= t.cuotas) t.fechaSaldado = todayStr();
@@ -2413,10 +2456,27 @@ function openReprogramar(clientId, visitId, planId){
   const deudaEstaCuota = Math.max(0, (t.montoCuota||0) - (t.acumuladoParcial||0));
   document.getElementById('reprogSaldoParcialMonto').textContent = fmtMoney(deudaEstaCuota);
   document.getElementById('saldoModoSumar').checked = true;
-  document.getElementById('reprogFecha').value = proximaFechaSugerida(t);
+  if(esMensual(t)) asegurarHabitual(t);
+  const fSig = fechaHabitualMesSiguiente(t);
+  document.getElementById('reprogSiguienteTxt').textContent = 'El mes que viene, en su fecha habitual ('+new Date(fSig+'T00:00:00').toLocaleDateString('es-AR',{day:'numeric', month:'long'})+')';
+  document.querySelector('input[name="reprogCuando"][value="este"]').checked = true;
+  document.getElementById('reprogFecha').value = fechaSugeridaSeguirCobrando();
   document.getElementById('reprogAdvertencia').checked = false;
   actualizarVisibilidadOpcionesReagendar();
   openOverlay('ov-reprogramar');
+}
+function fechaHabitualMesSiguiente(t){
+  const ymSig = desplazarMes(todayStr().slice(0,7), 1);
+  if(esMensual(t)) return fechaEnMes(ymSig, t.diaHabitual || Number((t.fechaPago||todayStr()).slice(8,10)));
+  return proximaFechaSugerida(t);
+}
+function elegirCuandoReagenda(){
+  const c = state.clients.find(x=>x.id===activeReprogClientId);
+  if(!c) return;
+  const t = planTarget(c, activeReprogPlanId);
+  const cuando = (document.querySelector('input[name="reprogCuando"]:checked')||{}).value;
+  document.getElementById('reprogFecha').value = cuando==='siguiente' ? fechaHabitualMesSiguiente(t) : fechaSugeridaSeguirCobrando();
+  actualizarVisibilidadOpcionesReagendar();
 }
 function actualizarVisibilidadOpcionesReagendar(){
   // Las 3 opciones de qué hacer con la deuda (sumar/repartir/aplazar) solo tienen sentido
@@ -2460,6 +2520,7 @@ function confirmarRefinanciar(){
   t.montoCuota = nuevoMonto;
   t.frecuencia = esquema;
   t.fechaPago = nuevaFecha;
+  fijarHabitualDesdeFecha(t, nuevaFecha);
   t.cuotasPagadas = 0;
   t.cuotas = n;
   t.acumuladoParcial = 0;
@@ -2507,7 +2568,13 @@ function reprogramarPago(){
 
   const nueva = document.getElementById('reprogFecha').value;
   if(!nueva){ toast('Elegí una fecha'); return; }
+  if(esMensual(t)) asegurarHabitual(t);
   t.fechaPago = nueva;
+  // Aplazar o repartir: la cuota no pagada deja de existir como tal, así que la cuota que se
+  // cobra en la nueva fecha es la de ese mes. "Sumar" mantiene el período (se cobran dos juntas).
+  if(esMensual(t) && (saldoModo==='aplazar' || saldoModo==='repartir') && nueva.slice(0,7) > t.periodo){
+    t.periodo = nueva.slice(0,7);
+  }
   if(saldoModo==='aplazar'){
     t.cuotas = (t.cuotas||0) + 1;
     notaAccion = 'Aplazado un mes (se agregó una cuota más al plan)';
@@ -2925,7 +2992,7 @@ function itemToHTML(item, draggable, atrasado){
         ${!(c.type==='muebles' && restante>0) ? `<button class="btn ghost" title="Reagendar" onclick="openReagendarItem('${v.id}','visit')">🗓️ Reagendar</button>` : ''}
         <div class="visit-actions-icons">
           ${c.loc ? `<button class="btn ghost icon" title="Ver en mapa" onclick="window.open('https://maps.google.com/?q=${c.loc}','_blank')">🗺️</button>` : ''}
-          ${c.type==='muebles' && c.tel ? `<button class="btn green icon" title="Avisar: hoy vence" onclick="sendReminderWA('${c.id}')">🔔</button>` : ''}
+          ${c.type==='muebles' && c.tel ? `<button class="btn green icon" title="Avisar: hoy vence" onclick="sendReminderWA('${c.id}','${v.planId||''}')">🔔</button>` : ''}
           <button class="btn ghost icon" title="Borrar" onclick="deleteVisit('${v.id}')">🗑️</button>
         </div>
       </div>
@@ -3215,10 +3282,10 @@ function cerrarCaja(){
     if(!confirm('Ya cerraste la caja de hoy. ¿Volver a cerrar y actualizar el registro?')) return;
     state.cierres = state.cierres.filter(c=>c.fecha!==t);
   }
-  const cobradoHoy = state.payments.filter(p=>p.fecha===t).reduce((s,p)=>s+p.monto,0);
-  const vendidoHoy = state.sales.filter(s=>s.fecha===t).reduce((s,x)=>s+x.monto,0) + cobradoHoy;
+  const cobradoHoy = calcularCobrado(t,t).reduce((s,x)=>s+x.monto,0);
+  const vendidoHoy = calcularVendido(t,t).reduce((s,x)=>s+x.monto,0);
   const gastadoHoy = state.expenses.filter(e=>e.fecha===t).reduce((s,e)=>s+e.monto,0);
-  const balance = vendidoHoy - gastadoHoy;
+  const balance = cobradoHoy - gastadoHoy;
   const ahora = new Date();
   state.cierres.push({id:uid(), fecha:t, vendido:vendidoHoy, cobrado:cobradoHoy, gastado:gastadoHoy, balance,
     hora: ahora.getHours().toString().padStart(2,'0')+':'+ahora.getMinutes().toString().padStart(2,'0')});
@@ -3244,10 +3311,10 @@ function verificarCierresAutomaticos(){
   let fecha = desde, creado = false, dias = 0;
   while(fecha < hoy && dias < 60){
     if(!fechasCerradas.has(fecha)){
-      const cobrado = state.payments.filter(p=>p.fecha===fecha).reduce((s,p)=>s+p.monto,0);
-      const vendido = state.sales.filter(s=>s.fecha===fecha).reduce((s,x)=>s+x.monto,0) + cobrado;
+      const cobrado = calcularCobrado(fecha,fecha).reduce((s,x)=>s+x.monto,0);
+      const vendido = calcularVendido(fecha,fecha).reduce((s,x)=>s+x.monto,0);
       const gastado = state.expenses.filter(e=>e.fecha===fecha).reduce((s,e)=>s+e.monto,0);
-      state.cierres.push({id:uid(), fecha, vendido, cobrado, gastado, balance: vendido-gastado, hora:'00:00', automatico:true});
+      state.cierres.push({id:uid(), fecha, vendido, cobrado, gastado, balance: cobrado-gastado, hora:'00:00', automatico:true});
       creado = true;
     }
     fecha = sumarDias(fecha, 1);
@@ -3332,8 +3399,7 @@ function renderBalance(){
 
   // Objetivo del mes: cuánto se lleva vendido contra la meta cargada en Más.
   const mesActualMeta = todayStr().slice(0,7);
-  const vendidoMesMeta = state.payments.filter(p=>p.fecha.startsWith(mesActualMeta)).reduce((s,p)=>s+p.monto,0)
-    + state.sales.filter(s=>s.fecha.startsWith(mesActualMeta)).reduce((s,x)=>s+x.monto,0);
+  const vendidoMesMeta = calcularVendido(mesActualMeta+'-01', mesActualMeta+'-31').reduce((s,x)=>s+x.monto,0);
   const pctMeta = state.metaMes ? Math.min(100, Math.round(vendidoMesMeta/state.metaMes*100)) : 0;
   document.getElementById('metaMes').innerHTML = state.metaMes ? `
     <div class="muted" style="margin-bottom:6px;">${fmtMoney(vendidoMesMeta)} de ${fmtMoney(state.metaMes)} (${pctMeta}%)</div>
@@ -3379,13 +3445,14 @@ function renderBalance(){
     const d = new Date(); d.setDate(1); d.setMonth(d.getMonth()-i);
     meses.push(d.toISOString().slice(0,7));
   }
-  const maxVendido = Math.max(1, ...meses.map(m=>{
-    const cobrado = state.payments.filter(p=>p.fecha.startsWith(m)).reduce((s,p)=>s+p.monto,0);
-    return cobrado + state.sales.filter(s=>s.fecha.startsWith(m)).reduce((s,x)=>s+x.monto,0);
-  }));
+  // Vendido = solo ventas a crédito de muebles (lo mismo que "Total vendido" de Caja).
+  // Cobrado = cuotas + ventas rápidas + fletes (todo lo que entró).
+  const vendidoDeMes = m=> calcularVendido(m+'-01', m+'-31').reduce((s,x)=>s+x.monto,0);
+  const cobradoDeMes = m=> calcularCobrado(m+'-01', m+'-31').reduce((s,x)=>s+x.monto,0);
+  const maxVendido = Math.max(1, ...meses.map(m=> Math.max(vendidoDeMes(m), cobradoDeMes(m))));
   const rows = meses.map(m=>{
-    const cobrado = state.payments.filter(p=>p.fecha.startsWith(m)).reduce((s,p)=>s+p.monto,0);
-    const vendido = cobrado + state.sales.filter(s=>s.fecha.startsWith(m)).reduce((s,x)=>s+x.monto,0);
+    const cobrado = cobradoDeMes(m);
+    const vendido = vendidoDeMes(m);
     const gastado = state.expenses.filter(e=>e.fecha.startsWith(m)).reduce((s,e)=>s+e.monto,0);
     const label = new Date(m+'-02').toLocaleDateString('es-AR',{month:'short', year:'numeric'});
     const pctBar = Math.round(vendido/maxVendido*100);
